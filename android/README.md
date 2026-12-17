@@ -239,15 +239,45 @@ adb logcat -v time | grep -E "SMS_RECEIVED|SmsReceiver|UploadSmsWorker|Greezer"
 
 ## 10. 小米 / HyperOS 常见问题
 
-如果系统短信应用已经收到短信，但 SmsRelay 仍显示“尚未收到短信”，请检查：
+### 10.1 系统短信已收到，但应用显示“尚未收到短信”
 
-- 短信设置中的“免费网络短信”“5G 消息”或 RCS 是否已关闭，确保测试消息走传统 SMS 通道。
-- 设置 → 应用管理 → 短信中继 → 省电策略 → **无限制**。
-- 安全中心或应用设置 → **自启动** → 开启。
-- 最近任务中锁定应用，避免被一键清理。
-- 短信权限是否仍为允许。
+在小米 2107119DC 上测试 v1.3.0 时，系统短信应用收到了普通 SMS，Android 的 `RECEIVE_SMS` 权限也已授予，但小米系统跳过了 SmsRelay 的接收器。遇到这种情况，先检查广播是否送达，再排查上传。
 
-本案例实机排障曾观察到：
+从另一部手机发送一条不含个人信息的普通 SMS，记下时间，随即执行以下命令。若同时连接了真机和模拟器，请将每条命令开头的 `adb` 换成 `adb -s 真机序列号`。
+
+```bash
+adb shell cmd appops get com.example.smsrelay RECEIVE_SMS
+adb logcat -d -v time | grep -F 'Sms Filter packageName : com.example.smsrelay'
+adb shell dumpsys activity broadcasts | grep -B 4 -A 18 'name=com.example.smsrelay.receiver.SmsReceiver' | grep -E 'SKIPPED|SmsReceiver|MIUI Permission Skip'
+```
+
+这次真机日志的关键部分如下：
+
+```text
+RECEIVE_SMS: allow
+MIUILOG- Sms Filter packageName : com.example.smsrelay
+SKIPPED ... (manifest)
+name=com.example.smsrelay.receiver.SmsReceiver
+reason: skipped by policy at enqueue: MIUI Permission Skip
+```
+
+`allow` 只说明 Android 允许接收短信。若同一次测试中，应用接收器对应的记录显示 `MIUI Permission Skip`，说明小米系统在分发广播时跳过了应用。这条短信还没有进入 Room，也就不会上传到 Appwrite。
+
+在小米的应用管理中找到短信中继，逐项核对以下设置（不同系统版本的入口名称可能不同）：
+
+1. **短信接收权限 → 通知类短信**：设为“允许”。
+2. **设置 → 自启动**：开启短信中继的自启动。
+3. **电量消耗 → 无限制**：部分版本称为“省电策略 → 无限制”。
+
+本次同时调整了以上三项，接收恢复正常，无法据此判断哪一项单独起效。若要定位具体原因，可每改一项就复测一次。
+
+复测时将应用切到后台，再发一条**新的普通 SMS**。打开应用检查本地记录和“已上传”状态，再确认网页是否自动出现该条记录。应用不会补读之前被拦截的短信。
+
+### 10.2 区分后台冻结、网络消息和上传失败
+
+如果短信应用支持“免费网络短信”“5G 消息”或 RCS，测试时可暂时关闭，确保使用传统 SMS。也可在最近任务中锁定应用，避免被一键清理。
+
+本案例另一次实机排障曾观察到：
 
 ```text
 Greezer Denial: sending SMS_RECEIVED ... process cached
@@ -255,13 +285,14 @@ Greezer Denial: sending SMS_RECEIVED ... process cached
 
 这说明 HyperOS 冻结了缓存进程并拦截广播。将省电策略改为“无限制”后，应用进入用户省电白名单，后续短信成功写入 Room 并上传。
 
-本案例还观察到另一类问题：手机开启“免费网络短信”和“5G 消息”时，部分消息由网络消息通道接管，SmsRelay 收不到标准广播；关闭这些功能后，消息回退为传统 SMS，接收恢复正常。它与省电限制是两个独立故障点：
+本案例还观察到另一类问题：手机开启“免费网络短信”和“5G 消息”时，部分消息由网络消息通道接管，SmsRelay 收不到标准广播；关闭这些功能后，消息回退为传统 SMS，接收恢复正常。可按以下信号区分故障：
 
 | 现象 | 更可能的原因 | 诊断信号 |
 | --- | --- | --- |
+| Android 已允许接收短信，但应用接收器被跳过 | 小米权限策略拦截 | `Sms Filter` 和 `MIUI Permission Skip` |
 | 系统记录到 SMS，但广播发给应用时被拒绝 | HyperOS 后台冻结 | 日志包含 `Greezer Denial` |
 | 短信应用有消息，但系统没有标准 SMS 广播 | 网络短信、5G 消息或 RCS | 日志中没有 `SMS_RECEIVED` |
-| Room 有记录但云端没有 | 网络、登录会话或 创建 行权限 | 本机显示“待上传”或上传错误 |
+| Room 有记录但云端没有 | 网络、登录会话或表的创建权限 | 本机显示“待上传”或上传错误 |
 
 ## 11. 安全与隐私
 
