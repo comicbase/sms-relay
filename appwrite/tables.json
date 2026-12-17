@@ -1,0 +1,124 @@
+[
+  {
+    "table_id": "relay_devices",
+    "name": "relay_devices",
+    "row_security": true,
+    "permissions": [
+      "create(\"users\")"
+    ],
+    "columns": [
+      {
+        "key": "owner_id",
+        "size": 36,
+        "type": "varchar",
+        "required": true
+      },
+      {
+        "key": "name",
+        "size": 255,
+        "type": "varchar",
+        "required": true
+      }
+    ],
+    "indexes": [
+      {
+        "key": "relay_idx_0",
+        "type": "key",
+        "attributes": [
+          "owner_id"
+        ],
+        "orders": [
+          "ASC"
+        ]
+      }
+    ]
+  },
+  {
+    "table_id": "relay_sms",
+    "name": "relay_sms",
+    "row_security": true,
+    "permissions": [
+      "create(\"users\")"
+    ],
+    "columns": [
+      {
+        "key": "owner_id",
+        "size": 36,
+        "type": "varchar",
+        "required": true
+      },
+      {
+        "key": "device_id",
+        "size": 36,
+        "type": "varchar",
+        "required": true
+      },
+      {
+        "key": "client_message_id",
+        "size": 64,
+        "type": "varchar",
+        "required": true
+      },
+      {
+        "key": "sender",
+        "size": 255,
+        "type": "varchar",
+        "required": true
+      },
+      {
+        "key": "recipient",
+        "size": 32,
+        "type": "varchar",
+        "required": false
+      },
+      {
+        "key": "body",
+        "type": "mediumtext",
+        "required": true
+      },
+      {
+        "key": "received_at",
+        "type": "datetime",
+        "required": true
+      },
+      {
+        "key": "sim_slot",
+        "type": "integer",
+        "required": false
+      },
+      {
+        "key": "subscription_id",
+        "type": "integer",
+        "required": false
+      }
+    ],
+    "indexes": [
+      {
+        "key": "relay_idx_0",
+        "type": "key",
+        "attributes": [
+          "owner_id",
+          "received_at"
+        ],
+        "orders": [
+          "ASC",
+          "DESC"
+        ]
+      },
+      {
+        "key": "relay_idx_1",
+        "type": "key",
+        "attributes": [
+          "owner_id",
+          "device_id",
+          "received_at"
+        ],
+        "orders": [
+          "ASC",
+          "ASC",
+          "DESC"
+        ]
+      }
+    ]
+  }
+]

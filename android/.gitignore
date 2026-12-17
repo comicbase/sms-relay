@@ -1,7 +1,8 @@
 *.iml
 .gradle
 /local.properties
-/supabase.properties
+/*.properties
+!/gradle.properties
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml

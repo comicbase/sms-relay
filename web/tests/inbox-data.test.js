@@ -1,82 +1,76 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createClient } from '@supabase/supabase-js'
-import { cursorFor, fetchPage, fetchStats, fetchDevices, PAGE_SIZE, quoteFilter, searchExpression, tokyoDayBounds } from '../src/inboxData.js'
+import { fetchPage, fetchStats, fetchDevices, cursorFor, tokyoDayBounds } from '../src/inboxData.js'
+import { validateConfig } from '../src/appwrite.js'
 
-function mockClient(reply) {
-  const requests = []
-  const client = createClient('https://example.invalid', 'test-key', {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    global: { fetch: async (input, options) => {
-      const request = { url: new URL(input), ...options }
-      requests.push(request)
-      return reply(request)
-    } },
-  })
-  return { client, requests }
-}
-const json = (rows) => new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } })
+const owner = 'test-user'
+const mock = fn => ({ tables: { listRows: async args => {
+  const queries = args.queries.map(JSON.parse)
+  assert.deepEqual(queries[0], { method: 'equal', attribute: 'owner_id', values: [owner] })
+  return fn(queries, args)
+} } })
+const rows = Array.from({ length: 100 }, (_, i) => ({ $id: String(i), name: 'demo' }))
 
-test('first page requests only 21 rows and exposes 20 with stable tie ordering', async () => {
-  const { client, requests } = mockClient(() => json(Array.from({ length: 21 }, (_, id) => ({ id }))))
-  const result = await fetchPage(client)
+test('one lookahead row and stable ordering', async () => {
+  const result = await fetchPage(mock((q, args) => {
+    assert.equal(args.tableId, 'relay_sms')
+    assert.deepEqual(q.slice(1,3).map(x => x.attribute), ['received_at', '$id'])
+    assert.equal(q[3].values[0], 21)
+    return { rows: rows.slice(0, 21) }
+  }), { owner })
   assert.equal(result.messages.length, 20)
-  assert.equal(result.hasNext, true)
-  const params = requests[0].url.searchParams
-  assert.equal(params.get('limit'), String(PAGE_SIZE + 1))
-  assert.equal(params.get('order'), 'received_at.desc,id.desc')
-  assert.equal(params.has('offset'), false)
-  assert.equal(params.get('select').includes('*'), false)
-  assert.equal(new Headers(requests[0].headers).has('prefer'), false)
+  assert.equal(cursorFor(result.messages.at(-1)), '19')
+  assert.ok(result.hasNext)
 })
 
-test('search + device + cursor are combined as an intersection, without offset', async () => {
-  const { client, requests } = mockClient(() => json([]))
-  const time = '2026-09-03T12:00:00.123456+00:00'
-  const cursor = cursorFor({ id: '01234567-0000-0000-0000-000000000001', received_at: time })
-  await fetchPage(client, { query: 'hello', device: 'device-a', cursor })
-  const params = requests[0].url.searchParams
-  assert.equal(params.get('device_id'), 'eq.device-a')
-  assert.equal(params.getAll('or').length, 1)
-  assert.equal(params.get('or'), `(and(or(sender.ilike."%hello%",recipient.ilike."%hello%",body.ilike."%hello%"),or(received_at.lt."${time}",and(received_at.eq."${time}",id.lt."${cursor.id}"))))`)
-  assert.equal(params.get('received_at'), `lte.${time}`)
+test('device, cursor and quoted search', async () => {
+  const query = 'a"b'
+  const result = await fetchPage(mock(q => {
+    assert.deepEqual(q.slice(4,6).map(x => x.values[0]), ['phone', '19'])
+    const terms = q.at(-1).values
+    assert.deepEqual(terms.map(x => x.attribute), ['sender','recipient','body','device_id'])
+    assert.equal(terms[1].values[0], query)
+    assert.equal(terms[3].values[0], 'phone')
+    return { rows: [] }
+  }), { owner, query, device: 'phone', devices: { phone: query }, cursor: '19' })
+  assert.equal(result.hasNext, false)
 })
 
-test('reserved characters are quoted and cannot add filter operators', () => {
-  assert.equal(quoteFilter('a"\\b'), '"a\\"\\\\b"')
-  const expr = searchExpression('a,b).id.gt.0%_', {})
-  assert.ok(expr.includes('sender.ilike."%a,b).id.gt.0\\\\%\\\\_%"'))
-  assert.equal(searchExpression('   '), '')
+test('batch devices', async () => {
+  const devices = await fetchDevices(mock((q, args) => {
+    assert.equal(args.tableId, 'relay_devices')
+    if (q.at(-1).method !== 'cursorAfter') return { rows }
+    assert.equal(q.at(-1).values[0], '99')
+    return { rows: [{ $id: 'last' }] }
+  }), owner)
+  assert.equal(devices.last, '未命名设备')
 })
 
-test('matching device names expands server-side search to their device IDs', () => {
-  assert.ok(searchExpression('phone', { 'device-a': 'Test PHONE', 'device-b': 'Tablet' }).endsWith('device_id.in.("device-a")'))
+test('Tokyo midnight', () => {
+  assert.deepEqual(tokyoDayBounds(new Date('2026-01-01T15:00Z')), {
+    start: '2026-01-01T15:00:00.000Z', end: '2026-01-02T15:00:00.000Z'
+  })
 })
 
-test('last page has no next even when it contains exactly 20 rows', async () => {
-  const { client } = mockClient(() => json(Array.from({ length: 20 }, (_, id) => ({ id }))))
-  assert.equal((await fetchPage(client)).hasNext, false)
+test('count only', async () => {
+  const stats = await fetchStats(mock((q, args) => {
+    assert.ok(args.total)
+    assert.deepEqual(q[1].values, ['$id'])
+    return { total: q.length > 3 ? 2 : 80 }
+  }), owner)
+  assert.equal(stats.today, 2)
+  assert.equal(stats.total, 80)
 })
-
-test('counts use HEAD on all rows, with JST half-open day boundaries', async () => {
-  const { client, requests } = mockClient(({ url }) => new Response(null, { status: 200, headers: { 'Content-Range': `*/${url.searchParams.has('received_at') ? 123 : 9999}` } }))
-  const stats = await fetchStats(client, new AbortController().signal, new Date('2026-09-03T15:00:00Z'))
-  assert.equal(stats.total, 9999)
-  assert.equal(stats.today, 123)
-  assert.ok(requests.every((r) => r.method === 'HEAD' && !r.url.searchParams.has('limit')))
-  assert.deepEqual(requests[1].url.searchParams.getAll('received_at'), ['gte.2026-09-03T15:00:00.000Z', 'lt.2026-09-04T15:00:00.000Z'])
-  assert.deepEqual(tokyoDayBounds(new Date('2026-09-03T14:59:59Z')), { start: '2026-09-02T15:00:00.000Z', end: '2026-09-03T15:00:00.000Z' })
+test('reject missing owner', () => assert.rejects(fetchPage(null, {}), /登录/))
+test('discard stale results', async () => {
+  const controller = new AbortController()
+  await assert.rejects(fetchPage(mock(() => {
+    controller.abort()
+    return { rows }
+  }), { owner, signal: controller.signal }), { name: 'AbortError' })
 })
-
-test('errors propagate instead of appearing as empty lists or zero counts', async () => {
-  const { client } = mockClient(() => new Response(JSON.stringify({ message: 'denied', code: '42501' }), { status: 403 }))
-  await assert.rejects(fetchPage(client), { message: 'denied' })
-  await assert.rejects(fetchStats(client, new AbortController().signal), { message: 'denied' })
-})
-
-test('devices are fetched in bounded batches beyond the default API limit', async () => {
-  const { client, requests } = mockClient(({ url }) => json(url.searchParams.has('id') ? [{ id: '501', name: 'Last' }] : Array.from({ length: 500 }, (_, i) => ({ id: String(i + 1), name: 'Test' }))))
-  const devices = await fetchDevices(client, new AbortController().signal)
-  assert.equal(Object.keys(devices).length, 501)
-  assert.equal(requests[1].url.searchParams.get('id'), 'gt.500')
+test('public configuration', () => {
+  assert.ok(validateConfig('http://example.com/v1', owner))
+  assert.ok(validateConfig('https://example.com/v1', 'a'.repeat(100)))
+  assert.equal(validateConfig('https://sgp.cloud.appwrite.io/v1', owner), '')
 })

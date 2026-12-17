@@ -225,12 +225,12 @@ private fun ConfigCard(onSave: (String, String) -> Unit) {
     var key by remember { mutableStateOf("") }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("尚未配置 Supabase", style = MaterialTheme.typography.titleMedium)
-            Text("填写客户端可用的 Project URL 和 Publishable key。不要填写 Secret 或 service_role key。")
+            Text("尚未配置 Appwrite", style = MaterialTheme.typography.titleMedium)
+            Text("填写客户端可用的 API Endpoint 和 Project ID。不要填写 Secret 或 API Key。")
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("Project URL") },
+                label = { Text("API Endpoint") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -238,7 +238,7 @@ private fun ConfigCard(onSave: (String, String) -> Unit) {
             OutlinedTextField(
                 value = key,
                 onValueChange = { key = it },
-                label = { Text("Publishable key") },
+                label = { Text("Project ID") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
@@ -261,7 +261,7 @@ private fun LoginCard(
     var password by remember { mutableStateOf("") }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("登录 Supabase", style = MaterialTheme.typography.titleMedium)
+            Text("登录 Appwrite", style = MaterialTheme.typography.titleMedium)
             Text("本机已有 $localCount 条短信。密码只用于登录，不会写入 APK。")
             OutlinedTextField(
                 value = email,
@@ -291,7 +291,7 @@ private fun LoginCard(
             TextButton(
                 onClick = onChangeConfig,
                 modifier = Modifier.align(Alignment.End),
-            ) { Text("修改 Supabase 配置") }
+            ) { Text("修改 Appwrite 配置") }
         }
     }
 }

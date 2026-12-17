@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { cursorFor, fetchDevices, fetchPage, fetchStats } from './inboxData.js'
 
 /** 分页、统计和实时通知分开，翻页不会重复统计全库或下载所有设备。 */
-export function useInbox(client) {
+export function useInbox(client, owner) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState({ query: '', device: 'all' })
   const [cursors, setCursors] = useState([null])
@@ -41,20 +41,23 @@ export function useInbox(client) {
   useEffect(() => {
     const controller = new AbortController()
     setDeviceError('')
-    fetchDevices(client, controller.signal).then((value) => {
+    fetchDevices(client, owner, controller.signal).then((value) => {
       if (!controller.signal.aborted) setDevices((old) => JSON.stringify(old) === JSON.stringify(value) ? old : value)
     }).catch((e) => {
-      if (!controller.signal.aborted) setDeviceError(e.message || '设备列表读取失败')
+      if (!controller.signal.aborted) {
+        setDeviceError(e.message || '设备列表读取失败')
+        setDevices((old) => old ?? {})
+      }
     })
     return () => controller.abort()
-  }, [client, manualReload])
+  }, [client, owner, manualReload])
 
   useEffect(() => {
     if (!devices) return
     const controller = new AbortController()
     setLoading(true)
     setError('')
-    fetchPage(client, { ...filter, devices, cursor: cursors.at(-1), signal: controller.signal })
+    fetchPage(client, { owner, ...filter, devices, cursor: cursors.at(-1), signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return
         setMessages(result.messages)
@@ -64,7 +67,7 @@ export function useInbox(client) {
         if (!controller.signal.aborted) setError(e.message || '短信读取失败')
       }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [client, devices, filter, cursors, reload])
+  }, [client, owner, devices, filter, cursors, reload])
 
   useEffect(() => {
     let controller
@@ -73,7 +76,7 @@ export function useInbox(client) {
       controller?.abort()
       controller = new AbortController()
       const current = controller
-      fetchStats(client, current.signal).then((value) => {
+      fetchStats(client, owner, current.signal).then((value) => {
         if (!current.signal.aborted) { setStats(value); setStatsError('') }
       }).catch((e) => {
         if (!current.signal.aborted) setStatsError(e.message || '统计读取失败')
@@ -83,7 +86,7 @@ export function useInbox(client) {
     const timer = setInterval(update, 60000)
     document.addEventListener('visibilitychange', update)
     return () => { clearInterval(timer); controller?.abort(); document.removeEventListener('visibilitychange', update) }
-  }, [client, manualReload])
+  }, [client, owner, manualReload])
 
   useEffect(() => {
     let timer
@@ -101,9 +104,7 @@ export function useInbox(client) {
         }
       }, 1500)
     }
-    const channel = client.channel('smsrelay-web-live')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sms_messages' }, changed)
-      .subscribe((status) => {
+    const unsubscribe = client.subscribe(changed, (status) => {
         if (disposed) return
         setRealtime(status === 'SUBSCRIBED' ? 'live' : ['CHANNEL_ERROR', 'TIMED_OUT'].includes(status) ? 'error' : 'connecting')
         // 首次订阅不重复查询；只有断线后再次订阅成功才补查可能错过的消息。
@@ -114,7 +115,7 @@ export function useInbox(client) {
       })
     const visible = () => { if (document.visibilityState !== 'hidden') changed() }
     document.addEventListener('visibilitychange', visible)
-    return () => { disposed = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); client.removeChannel(channel) }
+    return () => { disposed = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); unsubscribe() }
   }, [client])
 
   const refresh = useCallback(() => {

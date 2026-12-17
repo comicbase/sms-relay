@@ -20,7 +20,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react'
-import { clearConfig, getSavedConfig, makeClient, saveConfig, validateConfig } from './supabase.js'
+import { clearConfig, getSavedConfig, makeClient, saveConfig, validateConfig } from './appwrite.js'
 import { useInbox } from './useInbox.js'
 import { PAGE_SIZE } from './inboxData.js'
 
@@ -49,31 +49,22 @@ function App() {
   const [authReady, setAuthReady] = useState(false)
 
   useEffect(() => {
-    // 首次挂载恢复浏览器会话，并持续监听登录、令牌刷新和退出事件。
-    if (!client) {
-      setAuthReady(true)
-      return undefined
-    }
+    setSession(null)
+    if (!client) return
     let active = true
-    client.auth.getSession().then(({ data }) => {
-      if (active) {
-        setSession(data.session)
-        setAuthReady(true)
-      }
-    })
-    const { data } = client.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession))
-    return () => {
-      active = false
-      data.subscription.unsubscribe()
-    }
+    setAuthReady(false)
+    client.account.get().then((user) => {
+      if (active) setSession({ user })
+    }).catch(() => {}).finally(() => { if (active) setAuthReady(true) })
+    return () => { active = false }
   }, [client])
 
   if (!config.url || !config.key) {
     return <SetupScreen onConfigured={setConfig} />
   }
   if (!authReady) return <FullPageLoading />
-  if (!session) return <LoginScreen client={client} onChangeConfig={() => setConfig({ url: '', key: '' })} />
-  return <Dashboard client={client} session={session} onChangeConfig={() => setConfig({ url: '', key: '' })} />
+  if (!session) return <LoginScreen onLogin={setSession} client={client} onChangeConfig={() => setConfig({ url: '', key: '' })} />
+  return <Dashboard key={session.user.$id} onLogout={() => setSession(null)} client={client} session={session} onChangeConfig={() => setConfig({ url: '', key: '' })} />
 }
 
 function Brand() {
@@ -85,7 +76,7 @@ function Brand() {
   )
 }
 
-/** 首次运行配置页：只接收 Project URL 和 Publishable Key。 */
+/** 首次运行配置页：只接收 API Endpoint 和 Project ID。 */
 function SetupScreen({ onConfigured }) {
   const [url, setUrl] = useState('')
   const [key, setKey] = useState('')
@@ -106,37 +97,37 @@ function SetupScreen({ onConfigured }) {
         <div className="story-copy">
           <span className="eyebrow"><Signal size={14} /> 实时、安全、跨地域</span>
           <h1>手机收到的短信，<br />在日本也能即时查看。</h1>
-          <p>连接你现有的 Supabase 项目。短信内容由浏览器直接读取，不经过其他服务器。</p>
+          <p>连接你现有的 Appwrite 项目。短信内容由浏览器直接读取，不经过其他服务器。</p>
         </div>
         <div className="trust-row">
-          <span><ShieldCheck size={17} /> RLS 数据隔离</span>
+          <span><ShieldCheck size={17} /> 行级数据隔离</span>
           <span><Clock3 size={17} /> 东京时间显示</span>
         </div>
       </section>
       <section className="auth-panel-wrap">
         <form className="auth-card" onSubmit={submit}>
           <div className="step-badge">首次设置</div>
-          <h2>连接 Supabase</h2>
+          <h2>连接 Appwrite</h2>
           <p className="muted">填写 Android 应用中使用的同一组公开配置。</p>
           {error && <ErrorBanner>{error}</ErrorBanner>}
           <label>
-            <span>Project URL</span>
-            <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://xxxx.supabase.co" autoComplete="url" required />
+            <span>API Endpoint</span>
+            <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://sgp.cloud.appwrite.io/v1" autoComplete="url" required />
           </label>
           <label>
-            <span>Publishable key</span>
-            <textarea value={key} onChange={(e) => setKey(e.target.value)} placeholder="sb_publishable_…" rows="3" required />
+            <span>Project ID</span>
+            <textarea value={key} onChange={(e) => setKey(e.target.value)} placeholder="Appwrite Project ID" rows="3" required />
           </label>
           <button className="primary-button" type="submit">保存并继续 <ChevronRight size={18} /></button>
-          <p className="security-note"><ShieldCheck size={15} /> 配置仅保存在当前浏览器。请勿填写 Secret 或 service_role key。</p>
+          <p className="security-note"><ShieldCheck size={15} /> 配置仅保存在当前浏览器。请勿填写 API Key。</p>
         </form>
       </section>
     </main>
   )
 }
 
-/** 密码直接交给 Supabase Auth；本应用状态和 localStorage 都不保存密码。 */
-function LoginScreen({ client, onChangeConfig }) {
+/** 密码直接交给 Appwrite Auth；本应用状态和 localStorage 都不保存密码。 */
+function LoginScreen({ onLogin, client, onChangeConfig }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -147,13 +138,14 @@ function LoginScreen({ client, onChangeConfig }) {
     event.preventDefault()
     setLoading(true)
     setError('')
-    const { error: authError } = await client.auth.signInWithPassword({ email: email.trim(), password })
-    if (authError) setError(authError.message === 'Invalid login credentials' ? '邮箱或密码不正确' : authError.message)
-    setLoading(false)
+    try {
+      await client.account.createEmailPasswordSession({ email: email.trim(), password })
+      onLogin({ user: await client.account.get() })
+    } catch (e) { setError(e.code === 401 ? '邮箱或密码不正确' : e.message) }
+    finally { setLoading(false) }
   }
 
   const reset = async () => {
-    await client.auth.signOut()
     clearConfig()
     onChangeConfig()
   }
@@ -163,11 +155,11 @@ function LoginScreen({ client, onChangeConfig }) {
       <section className="auth-story">
         <Brand />
         <div className="story-copy">
-          <span className="eyebrow"><Signal size={14} /> Supabase 已连接</span>
+          <span className="eyebrow"><Signal size={14} /> Appwrite 已连接</span>
           <h1>欢迎回来。</h1>
-          <p>使用与 Android 应用相同的 Supabase Auth 普通用户登录。</p>
+          <p>使用与 Android 应用相同的 Appwrite Auth 普通用户登录。</p>
         </div>
-        <div className="trust-row"><span><ShieldCheck size={17} /> 密码由 Supabase Auth 验证</span></div>
+        <div className="trust-row"><span><ShieldCheck size={17} /> 密码由 Appwrite Auth 验证</span></div>
       </section>
       <section className="auth-panel-wrap">
         <form className="auth-card" onSubmit={login}>
@@ -184,7 +176,7 @@ function LoginScreen({ client, onChangeConfig }) {
             </span>
           </label>
           <button className="primary-button" type="submit" disabled={loading}>{loading ? <><LoaderCircle className="spin" size={18} /> 正在登录</> : <>登录 <ChevronRight size={18} /></>}</button>
-          <button className="text-button" type="button" onClick={reset}>更换 Supabase 项目</button>
+          <button className="text-button" type="button" onClick={reset}>更换 Appwrite 项目</button>
         </form>
       </section>
     </main>
@@ -192,9 +184,9 @@ function LoginScreen({ client, onChangeConfig }) {
 }
 
 /** 登录后的主页面，负责查询、筛选、Realtime 订阅和短信详情。 */
-export function Dashboard({ client, session, onChangeConfig }) {
+export function Dashboard({ onLogout, client, session, onChangeConfig }) {
   const { messages, devices, loading, error, query, setQuery, deviceFilter, setDeviceFilter,
-    page, hasNext, next, previous, refresh, stats, statsError, realtime, lastUpdated } = useInbox(client)
+    page, hasNext, next, previous, refresh, stats, statsError, realtime, lastUpdated } = useInbox(client, session.user.$id)
   const [selected, setSelected] = useState(null)
 
   const grouped = useMemo(() => {
@@ -209,9 +201,14 @@ export function Dashboard({ client, session, onChangeConfig }) {
 
   useEffect(() => { document.querySelector('.inbox-card')?.scrollIntoView({ block: 'nearest' }) }, [page])
 
-  const logout = async () => client.auth.signOut()
+  const logout = async () => {
+    try { await client.account.deleteSession({ sessionId: 'current' }) }
+    catch (e) { if (e.code !== 401) { window.alert('退出失败，请检查网络并重试'); return false } }
+    onLogout()
+    return true
+  }
   const reset = async () => {
-    await client.auth.signOut()
+    if (!await logout()) return
     clearConfig()
     onChangeConfig()
   }
@@ -276,7 +273,7 @@ export function Dashboard({ client, session, onChangeConfig }) {
             <button onClick={refresh} disabled={loading && !error}>返回最新</button>
           </nav>
         </section>
-        <footer><button onClick={reset}><Settings size={14} /> 更换 Supabase 项目</button><span><Database size={14} /> 数据直接来自你的 Supabase 项目</span></footer>
+        <footer><button onClick={reset}><Settings size={14} /> 更换 Appwrite 项目</button><span><Database size={14} /> 数据直接来自你的 Appwrite 项目</span></footer>
       </main>
       {selected && <MessageDrawer message={selected} deviceName={devices[selected.device_id]} onClose={() => setSelected(null)} />}
     </div>
@@ -300,7 +297,7 @@ function MessageDrawer({ message, deviceName, onClose }) {
           <div><Smartphone size={17} /><span><small>来源设备</small><strong>{deviceName || 'Android 手机'}{message.sim_slot != null ? ` · SIM ${Number(message.sim_slot) + 1}` : ''}</strong></span></div>
         </div>
         <div className="message-body-card"><p>{message.body || '（空短信）'}</p><button onClick={copy}>{copied ? <Check size={16} /> : <Clipboard size={16} />}{copied ? '已复制' : '复制内容'}</button></div>
-        <p className="drawer-note"><ShieldCheck size={15} /> 内容通过 Supabase RLS 权限读取，仅登录用户可见。</p>
+        <p className="drawer-note"><ShieldCheck size={15} /> 内容通过 Appwrite 行级权限读取，仅登录用户可见。</p>
       </aside>
     </div>
   )
@@ -325,7 +322,7 @@ function formatFullTime(value) {
 }
 
 function friendlyDataError(error) {
-  if (/permission|policy|row-level security/i.test(error)) return '当前账号没有读取权限，请检查 sms_messages 的 SELECT RLS 策略。'
+  if (/permission|policy|row-level security/i.test(error)) return '当前账号没有读取权限，请检查 relay_sms 的行权限。'
   if (/relation.*does not exist/i.test(error)) return '找不到数据表，请确认当前连接的是 Android 应用使用的项目。'
   return error
 }

@@ -1,45 +1,36 @@
+import { Query } from 'appwrite'
+import { databaseId } from './appwrite.js'
+
 export const PAGE_SIZE = 20
-const FIELDS = 'id,device_id,client_message_id,sender,recipient,body,received_at,created_at,sim_slot'
+export const cursorFor = (message) => message.id
 
-// PostgREST 的逻辑过滤器不是 SQL 字符串。引号和反斜线必须先按其语法转义。
-export function quoteFilter(value) {
-  return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+// 行权限由 Appwrite 验证，额外按当前账号过滤共享记录。
+async function list(client, owner, tableId, queries, signal, total = false) {
+  if (!owner) throw new Error('请先登录')
+  signal?.throwIfAborted()
+  const result = await client.tables.listRows({
+    databaseId, tableId, queries: [Query.equal('owner_id', owner), ...queries], total,
+  })
+  signal?.throwIfAborted()
+  return result
 }
 
-export function searchExpression(query, devices = {}) {
+export async function fetchPage(client, { owner, query = '', device = 'all', devices = {}, cursor, signal }) {
+  const queries = [Query.orderDesc('received_at'), Query.orderDesc('$id'), Query.limit(PAGE_SIZE + 1)]
+  if (device !== 'all') queries.push(Query.equal('device_id', device))
+  if (cursor) queries.push(Query.cursorAfter(cursor))
   const text = query.trim()
-  if (!text) return ''
-  // % 和 _ 按字面搜索；* 保留 PostgREST 的通配符语义（% 的别名）。
-  const pattern = quoteFilter(`%${text.replace(/[\\%_]/g, '\\$&')}%`)
-  const terms = ['sender', 'recipient', 'body'].map((field) => `${field}.ilike.${pattern}`)
-  const ids = Object.entries(devices).filter(([, name]) => name.toLowerCase().includes(text.toLowerCase())).map(([id]) => quoteFilter(id))
-  if (ids.length) terms.push(`device_id.in.(${ids.join(',')})`)
-  return terms.join(',')
-}
-
-export function cursorFor(message) {
-  return { time: message.received_at, id: message.id }
-}
-
-export async function fetchPage(client, { query = '', device = 'all', devices = {}, cursor = null, signal } = {}) {
-  let request = client.from('sms_messages').select(FIELDS)
-    .order('received_at', { ascending: false }).order('id', { ascending: false }).limit(PAGE_SIZE + 1)
-  if (device !== 'all') request = request.eq('device_id', device)
-  const expressions = []
-  const search = searchExpression(query, devices)
-  if (search) expressions.push(`or(${search})`)
-  if (cursor) {
-    const time = quoteFilter(cursor.time)
-    expressions.push(`or(received_at.lt.${time},and(received_at.eq.${time},id.lt.${quoteFilter(cursor.id)}))`)
-    request = request.lte('received_at', cursor.time)
+  if (text) {
+    const terms = ['sender', 'recipient', 'body'].map((field) => Query.contains(field, text))
+    const ids = Object.keys(devices).filter((id) => devices[id].toLowerCase().includes(text.toLowerCase()))
+    if (ids.length) terms.push(Query.equal('device_id', ids))
+    queries.push(Query.or(terms))
   }
-  // 只生成一个逻辑参数，确保搜索条件和翻页条件取交集。
-  if (expressions.length) request = request.or(`and(${expressions.join(',')})`)
-  if (signal) request = request.abortSignal(signal)
-  const { data, error } = await request
-  if (error) throw error
-  const rows = data || []
-  return { messages: rows.slice(0, PAGE_SIZE), hasNext: rows.length > PAGE_SIZE }
+  const { rows } = await list(client, owner, 'relay_sms', queries, signal)
+  return {
+    messages: rows.slice(0, PAGE_SIZE).map((row) => ({ ...row, id: row.$id, created_at: row.$createdAt })),
+    hasNext: rows.length > PAGE_SIZE,
+  }
 }
 
 export function tokyoDayBounds(now = new Date()) {
@@ -48,30 +39,26 @@ export function tokyoDayBounds(now = new Date()) {
   return { start: start.toISOString(), end: new Date(start.getTime() + 86400000).toISOString() }
 }
 
-export async function fetchStats(client, signal, now = new Date()) {
+export async function fetchStats(client, owner, signal, now = new Date()) {
   const { start, end } = tokyoDayBounds(now)
-  // HEAD + count 只返回全库计数，不下载短信正文；RLS 仍限制为当前用户。
-  const count = () => client.from('sms_messages').select('id', { count: 'exact', head: true })
-  const [total, today] = await Promise.all([
-    count().abortSignal(signal),
-    count().gte('received_at', start).lt('received_at', end).abortSignal(signal),
-  ])
-  if (total.error || today.error) throw total.error || today.error
-  if (total.count == null || today.count == null) throw new Error('服务端未返回短信计数')
-  return { total: total.count, today: today.count, updatedAt: now }
+  const count = async (...filters) => {
+    const result = await list(client, owner, 'relay_sms', [Query.select(['$id']), Query.limit(1), ...filters], signal, true)
+    if (!Number.isInteger(result.total)) throw new Error('未返回计数')
+    return result.total
+  }
+  const [total, today] = await Promise.all([count(), count(Query.greaterThanEqual('received_at', start), Query.lessThan('received_at', end))])
+  return { total, today, updatedAt: now }
 }
 
-export async function fetchDevices(client, signal) {
-  const devices = {}
-  let after = null
-  // 设备名只有少量元数据；分批读取，避免 API 默认行数上限造成静默遗漏。
+export async function fetchDevices(client, owner, signal) {
+  const devices = Object.create(null)
+  let after
   for (;;) {
-    let request = client.from('devices').select('id,name').order('id').limit(500).abortSignal(signal)
-    if (after) request = request.gt('id', after)
-    const { data, error } = await request
-    if (error) throw error
-    for (const row of data || []) devices[row.id] = row.name || '未命名设备'
-    if (!data || data.length < 500) return devices
-    after = data.at(-1).id
+    const queries = [Query.orderAsc('$id'), Query.limit(100), Query.select(['$id', 'name'])]
+    if (after) queries.push(Query.cursorAfter(after))
+    const { rows } = await list(client, owner, 'relay_devices', queries, signal)
+    for (const row of rows) devices[row.$id] = row.name || '未命名设备'
+    if (rows.length < 100) return devices
+    after = rows.at(-1).$id
   }
 }

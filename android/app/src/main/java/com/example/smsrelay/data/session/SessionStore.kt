@@ -11,10 +11,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** 只保存 Supabase 令牌和到期时间，从不保存用户密码。 */
-data class SupabaseSession(
-    val accessToken: String,
-    val refreshToken: String,
+/** 只保存 Appwrite 令牌和到期时间，从不保存用户密码。 */
+data class AppwriteSession(
+    val cookie: String,
+    val userId: String,
     val expiresAtEpochSeconds: Long,
 )
 
@@ -23,9 +23,9 @@ data class SupabaseSession(
  * SharedPreferences 中只有随机 IV 和密文，即使备份文件被读取也不是明文令牌。
  */
 class SessionStore(context: Context) {
-    private val preferences = context.getSharedPreferences("secure_session", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences("appwrite_secure_session", Context.MODE_PRIVATE)
 
-    fun get(): SupabaseSession? = runCatching {
+    fun get(): AppwriteSession? = runCatching {
         val encrypted = preferences.getString(KEY_CIPHERTEXT, null) ?: return null
         val iv = preferences.getString(KEY_IV, null) ?: return null
         val cipher = Cipher.getInstance(TRANSFORMATION).apply {
@@ -38,21 +38,21 @@ class SessionStore(context: Context) {
         val json = JSONObject(
             String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8),
         )
-        SupabaseSession(
-            accessToken = json.getString("access_token"),
-            refreshToken = json.getString("refresh_token"),
+        AppwriteSession(
+            cookie = json.getString("cookie"),
+            userId = json.getString("user_id"),
             expiresAtEpochSeconds = json.getLong("expires_at"),
-        )
+        ).takeIf { it.expiresAtEpochSeconds > java.time.Instant.now().epochSecond }
     }.getOrElse {
         // 密钥失效或密文损坏时安全退出，让用户重新登录，而不是继续使用坏数据。
         clear()
         null
     }
 
-    fun save(session: SupabaseSession) {
+    fun save(session: AppwriteSession) {
         val plaintext = JSONObject()
-            .put("access_token", session.accessToken)
-            .put("refresh_token", session.refreshToken)
+            .put("cookie", session.cookie)
+            .put("user_id", session.userId)
             .put("expires_at", session.expiresAtEpochSeconds)
             .toString()
             .toByteArray(Charsets.UTF_8)

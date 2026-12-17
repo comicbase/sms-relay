@@ -7,13 +7,13 @@ plugins {
 
 import java.util.Properties
 
-val supabaseProperties = Properties().apply {
-    val configFile = rootProject.file("supabase.properties")
+val appwriteProperties = Properties().apply {
+    val configFile = rootProject.file("appwrite.properties")
     if (configFile.exists()) configFile.inputStream().use(::load)
 }
 
 fun configString(name: String): String =
-    (supabaseProperties.getProperty(name) ?: "")
+    (appwriteProperties.getProperty(name) ?: "")
         .replace("\\", "\\\\")
         .replace("\"", "\\\"")
 
@@ -37,10 +37,10 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 3
-        versionName = "1.2"
-        buildConfigField("String", "SUPABASE_URL", "\"${configString("SUPABASE_URL")}\"")
-        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${configString("SUPABASE_PUBLISHABLE_KEY")}\"")
+        versionCode = 4
+        versionName = "1.3"
+        buildConfigField("String", "APPWRITE_URL", "\"${configString("APPWRITE_URL")}\"")
+        buildConfigField("String", "APPWRITE_PROJECT_ID", "\"${configString("APPWRITE_PROJECT_ID")}\"")
     }
 
     signingConfigs {

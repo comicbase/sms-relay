@@ -34,7 +34,7 @@ data class MainUiState(
 class SmsRelayViewModel(private val container: AppContainer) : ViewModel() {
     private val mutableState = MutableStateFlow(
         MainUiState(
-            isConfigured = container.supabase.isConfigured,
+            isConfigured = container.appwrite.isConfigured,
             isSignedIn = container.sessionStore.get() != null,
             simNumbers = container.simNumberStore.get(),
         ),
@@ -106,8 +106,13 @@ class SmsRelayViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             mutableState.update { it.copy(isBusy = true, status = null) }
             runCatching {
-                container.supabase.login(email.trim(), password)
-                container.supabase.ensureDevice(container.deviceIdentity.id, container.deviceName)
+                container.appwrite.login(email.trim(), password)
+                try {
+                    container.appwrite.ensureDevice(container.deviceIdentity.id, container.deviceName)
+                } catch (error: Exception) {
+                    container.sessionStore.clear()
+                    throw error
+                }
             }.onSuccess {
                 mutableState.update {
                     it.copy(isBusy = false, isSignedIn = true, status = "登录成功，正在同步")
@@ -132,14 +137,14 @@ class SmsRelayViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun saveConfig(url: String, publishableKey: String) {
-        if (!url.trim().startsWith("https://") || publishableKey.isBlank()) {
-            mutableState.update { it.copy(status = "请输入有效的 HTTPS Project URL 和 Publishable key") }
+    fun saveConfig(url: String, projectId: String) {
+        if (!com.example.smsrelay.data.AppwriteConfig(url.trim(), projectId.trim()).isValid) {
+            mutableState.update { it.copy(status = "请输入有效的 HTTPS API Endpoint 和 Project ID") }
             return
         }
-        container.configStore.save(url, publishableKey)
+        container.configStore.save(url, projectId)
         mutableState.update {
-            it.copy(isConfigured = true, status = "Supabase 配置已保存，请登录")
+            it.copy(isConfigured = true, status = "Appwrite 配置已保存，请登录")
         }
     }
 
@@ -147,12 +152,15 @@ class SmsRelayViewModel(private val container: AppContainer) : ViewModel() {
         container.sessionStore.clear()
         container.configStore.clear()
         mutableState.update {
-            it.copy(isConfigured = false, isSignedIn = false, status = "请重新填写 Supabase 配置")
+            it.copy(isConfigured = false, isSignedIn = false, status = "请重新填写 Appwrite 配置")
         }
     }
 
     fun logout() {
+        val client = container.appwrite
+        val session = container.sessionStore.get()
         container.sessionStore.clear()
+        if (session != null) viewModelScope.launch { runCatching { client.logout(session) } }
         mutableState.update { it.copy(isSignedIn = false, status = "已退出登录") }
     }
 

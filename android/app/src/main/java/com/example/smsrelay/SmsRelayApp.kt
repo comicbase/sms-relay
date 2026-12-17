@@ -7,7 +7,7 @@ import com.example.smsrelay.data.DeviceIdentity
 import com.example.smsrelay.data.ConfigStore
 import com.example.smsrelay.data.SimNumberStore
 import com.example.smsrelay.data.local.SmsDatabase
-import com.example.smsrelay.data.remote.SupabaseClient
+import com.example.smsrelay.data.remote.AppwriteClient
 import com.example.smsrelay.data.session.SessionStore
 
 /** Application 在进程创建时初始化整个应用共享的依赖。 */
@@ -40,11 +40,11 @@ class AppContainer(context: Context) {
     val deviceIdentity = DeviceIdentity(appContext)
     val deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
     // 每次读取都根据最新配置创建客户端，因此在设置页保存 URL 后无需重启应用。
-    val supabase: SupabaseClient
+    val appwrite: AppwriteClient
         get() = configStore.get().let { config ->
-            SupabaseClient(
+            AppwriteClient(
                 baseUrl = config.url,
-                publishableKey = config.publishableKey,
+                projectId = config.projectId,
                 sessionStore = sessionStore,
             )
         }

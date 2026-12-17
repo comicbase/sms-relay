@@ -5,7 +5,7 @@ import java.util.UUID
 
 /**
  * 为本次安装生成稳定 UUID，而不是读取 IMEI 等硬件标识。
- * 这样既减少敏感权限，也让 Supabase 能区分同一账号下的多台手机。
+ * 这样既减少敏感权限，也让 Appwrite 能区分同一账号下的多台手机。
  */
 class DeviceIdentity(context: Context) {
     private val preferences = context.getSharedPreferences("device_identity", Context.MODE_PRIVATE)
